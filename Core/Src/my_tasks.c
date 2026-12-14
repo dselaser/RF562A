@@ -908,8 +908,13 @@ static const float seed_lut_gui[SEED_LUT_N]  = {
     0.50f, 1.00f, 1.50f, 2.00f, 2.50f, 3.00f, 3.50f
 };
 static const float seed_lut_duty[SEED_LUT_N] = {
-    0.337f, 0.389f, 0.441f, 0.493f, 0.546f, 0.598f, 0.650f   /* ★7th cal (case-CLOSED) — CURRENT */
+    0.283f, 0.326f, 0.368f, 0.410f, 0.452f, 0.496f, 0.566f   /* ★8th cal (강스프링 니들) — CURRENT */
 };
+/* ★8차(2026-07-02, 강한 리턴스프링 니들 교체): 7차 duty 로 실측 →
+ *  1.0(0.389):1.75  2.0(0.493):2.98  3.0(0.598):3.73  3.5(0.650):3.97 (전구간 과돌출).
+ *  4개 앵커로 duty→L 맵 구성 후 역보간(측정값==설정 되도록). 포화형이라(기울기
+ *  11.8→7.1→4.6 mm/duty) 직선핏 아닌 구간별 역산 사용. 예측 잔차 <±1%.
+ *  ※0.5/1.0/1.5 는 최저실측(0.389) 아래 외삽 → 얕은쪽만 벤치 재확인 권장. */
 static float depth_seed_duty(float gui_mm)
 {
     if (gui_mm <= seed_lut_gui[0])              return seed_lut_duty[0];
@@ -1877,11 +1882,16 @@ void HPSwitchTask_impl(void *argument)
              *  ─────────────────────────────────────────────────────────── */
             #define RETURN_FF_DUTY_HOME     (0.18f)     /* home 에서의 스프링-평형 역전류(DIR_PUSH). LUT 최저단 외삽≈0.18 */
             #define RETURN_FF_DUTY_SLOPE    (1.21e-5f)  /* 돌출 1 ADC 당 추가 평형 역전류. (0.505−0.282)/(42876−24510) */
-            #define RETURN_FF_DESCENT_BIAS  (0.060f)    /* 평형에서 덜 주는 양 = 약한 안쪽 net 힘(하강속도 결정). ↓=더 조용/느림.
-                                                          *  ※ 너무 낮추면 정마찰로 공중정지→타임아웃→SEAT 슬램 위험. 0.06 부터 시작해 ↓ 튜닝. */
+            #define RETURN_FF_DESCENT_BIAS  (0.180f)    /* home 근처 baseline 안쪽 net 힘 = 소프트랜딩 세기. ↓=더 조용, ↑=더 세게 안착. */
+            #define RETURN_FF_DESCENT_KDIST (5.0e-6f)   /* ★2026-07-02(b) "놓으면 잠깐 멈췄다 복귀" 제거: 거리비례 추가 안쪽 힘.
+                                                          *  원인 = brake=ff−BIAS 는 깊은 위치서 ff(≈0.5) 가 커 outer 홀드백이 세고 net 힘이
+                                                          *  BIAS(고정) 뿐 → 정마찰 못 이기고 순간 정지(=멈칫)했다가 크리핑. 해결 = 거리에
+                                                          *  비례한 힘을 더해(brake=ff−(BIAS+KDIST·dist)) 깊을수록 즉시 강하게 안쪽으로 당김
+                                                          *  → 멈칫 없이 바로 복귀, home 근처(dist→0)선 BIAS 만 남아 여전히 부드러운 착지.
+                                                          *  튜닝: 아직 멈칫/느림→KDIST↑, 복귀중 너무 빨라 쾅→KDIST↓, 마지막 착지 쾅→BIAS↓. */
             #define RETURN_FF_DUTY_CEIL     (0.75f)     /* 역전류 상한(안전). 평형을 크게 못 넘게 = 바깥 되튕김 방지 */
             #define RETURN_SEAT_BAND_ADC    (1500)      /* 하강→SEAT 전환 (home+1500 ≈ 0.22mm) */
-            #define RETURN_DESCENT_TIMEOUT_MS (1200U)   /* 하강 안전 타임아웃 → SEAT (정상 하강은 그 전 완료) */
+            #define RETURN_DESCENT_TIMEOUT_MS (400U)    /* 하강 안전 타임아웃 → SEAT. 1200→400 (강스프링은 수백 ms 내 복귀; 최악 지연 단축). */
             #define RETURN_SEAT_DUTY        (0.07f)     /* 안착 PULL duty — 정마찰 극복용 약한 힘 */
             #define RETURN_SEAT_MS          (200U)      /* 안착 단계 지속시간 — 슬램 없이 home 밀착 */
 
@@ -2398,7 +2408,9 @@ void HPSwitchTask_impl(void *argument)
                         float dist_op = pos_f_op - (float)VCA_ADC_HOME;   /* home 까지 거리(ADC, ≥0) */
                         if (dist_op < 0.0f) dist_op = 0.0f;
                         float ff = RETURN_FF_DUTY_HOME + RETURN_FF_DUTY_SLOPE * dist_op; /* 위치별 평형 역전류 */
-                        float brake_duty_op = ff - RETURN_FF_DESCENT_BIAS;              /* BIAS 만큼 덜 = 약한 하강 */
+                        /* 안쪽 net 힘 = BIAS + 거리비례항 → 깊을수록 즉시 강하게(멈칫 제거), home 근처선 BIAS 만(부드러운 착지) */
+                        float descent_deficit = RETURN_FF_DESCENT_BIAS + RETURN_FF_DESCENT_KDIST * dist_op;
+                        float brake_duty_op = ff - descent_deficit;
                         if (brake_duty_op < 0.0f)                brake_duty_op = 0.0f;
                         if (brake_duty_op > RETURN_FF_DUTY_CEIL) brake_duty_op = RETURN_FF_DUTY_CEIL;
 
